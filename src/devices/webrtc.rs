@@ -427,12 +427,7 @@ fn spawn_startup_probe(inner: Arc<Inner>, config: H264Config) {
         if let Err(message) = &encoder {
             tracing::info!(%message, "H.264 WebRTC transport is unavailable");
         }
-        if inner.probe_epoch.load(Ordering::SeqCst) == epoch {
-            *inner
-                .encoder
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = encoder;
-        }
+        publish_startup_probe(&inner, epoch, encoder);
     };
     match tokio::runtime::Handle::try_current() {
         Ok(handle) => {
@@ -447,6 +442,18 @@ fn spawn_startup_probe(inner: Arc<Inner>, config: H264Config) {
             // dedicated thread performs the one-off probe.
             std::thread::spawn(probe);
         }
+    }
+}
+
+fn publish_startup_probe(inner: &Inner, epoch: u64, encoder: Result<EncoderSpec, String>) {
+    let mut current = inner
+        .encoder
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Recheck while owning the value being replaced. Reconfiguration may
+    // have invalidated this result while the startup task waited for the lock.
+    if inner.probe_epoch.load(Ordering::SeqCst) == epoch {
+        *current = encoder;
     }
 }
 
@@ -2696,6 +2703,33 @@ pub(crate) mod tests {
             udp_binding: AsyncMutex::new(None),
             probe_epoch: AtomicU64::new(0),
         })
+    }
+
+    #[test]
+    fn startup_probe_waiting_to_publish_cannot_replace_a_newer_configuration() {
+        let inner = test_inner();
+        let mut encoder = inner.encoder.lock().unwrap();
+        let probe_inner = Arc::clone(&inner);
+        let (started, waiting) = std::sync::mpsc::channel();
+        let probe = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            publish_startup_probe(&probe_inner, 0, Err("old probe".to_owned()));
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        // The startup result is ready, but publication is blocked by the
+        // encoder lock. A config update invalidates it before releasing that
+        // lock, exactly as when the startup process finishes during an update.
+        std::thread::sleep(Duration::from_millis(20));
+        inner.probe_epoch.fetch_add(1, Ordering::SeqCst);
+        *encoder = Err("current configuration".to_owned());
+        drop(encoder);
+        probe.join().unwrap();
+        assert_eq!(
+            inner.encoder.lock().unwrap().as_ref().unwrap_err(),
+            "current configuration"
+        );
+        publish_startup_probe(&inner, 1, Err("current probe".to_owned()));
+        assert_eq!(inner.encoder.lock().unwrap().as_ref().unwrap_err(), "current probe");
     }
 
     fn insert_fake_session(inner: &Arc<Inner>, session_id: &str) {

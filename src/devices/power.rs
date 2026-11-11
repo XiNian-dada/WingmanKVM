@@ -154,6 +154,10 @@ impl PowerManager {
             return Err(error);
         }
 
+        // Acquire the last asynchronous lock before starting the pulse. Once
+        // gpioset exists there must be no cancellation point before its child
+        // and busy gate are handed to the independent worker below.
+        let mut current = self.status.write().await;
         let mut command = tokio::process::Command::new(&config.program);
         command
             .args(gpioset_args(&config))
@@ -165,18 +169,16 @@ impl PowerManager {
             Ok(child) => child,
             Err(error) => {
                 let error = PowerError::Spawn(error);
-                self.status.write().await.last_error = Some(error.to_string());
+                current.last_error = Some(error.to_string());
                 return Err(error);
             }
         };
         let pid = child.id().unwrap_or_default();
         let stderr = child.stderr.take().map(read_stderr);
-        {
-            let mut current = self.status.write().await;
-            current.running = true;
-            current.last_pid = Some(pid);
-            current.last_error = None;
-        }
+        current.running = true;
+        current.last_pid = Some(pid);
+        current.last_error = None;
+        drop(current);
 
         let status = self.status.clone();
         let (reply, result) = oneshot::channel();
@@ -573,6 +575,51 @@ mod tests {
 
         assert!(stderr.is_empty());
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_pulse_waiting_for_status_never_starts_gpio() {
+        let root = crate::devices::hotplug::tests::temp_root("cancelled-gpio");
+        let script = root.join("gpioset");
+        // All writes are to this test's own directory, never to GPIO.
+        fs::write(
+            &script,
+            "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 1\nif [ \"$1\" = \"--version\" ]; then\n  touch version\n  echo 'gpioset (libgpiod) v2.1.0'\n  exit 0\nfi\ntouch pulse\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let manager = PowerManager::new();
+        let status = manager.status.write().await;
+        let task_manager = manager.clone();
+        let pulse = tokio::spawn(async move {
+            task_manager
+                .pulse(GpioPulseConfigSnapshot {
+                    program: script,
+                    chip: "fixture".to_owned(),
+                    line: 0,
+                    active_high: true,
+                    pulse_ms: 50,
+                    cooldown_ms: 0,
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !root.join("version").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // Allow the version process to exit and the request to reach the
+        // contended state lock. GPIO must not start before that lock is held.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        pulse.abort();
+        assert!(pulse.await.unwrap_err().is_cancelled());
+        drop(status);
+        assert!(!root.join("pulse").exists(), "cancelled request started GPIO");
+        assert!(manager.busy.try_lock().is_ok());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
