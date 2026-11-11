@@ -943,6 +943,16 @@ pub(super) async fn persist_config(path: &Path, config: &Config) -> Result<(), A
 pub(super) async fn commit_config(state: &AppState, config: &Config) -> Result<(), ApiError> {
     validate_config(config)?;
     let previous = state.config.read().await.clone();
+    // Full PUTs share the TLS settings endpoint's boundary. In particular,
+    // older clients omit `server.tls`, which deserializes as legacy HTTP;
+    // saving an unrelated setting must never turn off an active TLS listener.
+    if previous.server.tls.mode != config::TlsMode::Disabled
+        && config.server.tls.mode == config::TlsMode::Disabled
+    {
+        return Err(ApiError::bad_request(
+            "HTTP 兼容模式只能在主机的配置文件中启用",
+        ));
+    }
     let media_target_changed = previous.media.lun_path != config.media.lun_path
         || previous.media.image_directory != config.media.image_directory
         || (previous.media.enabled && !config.media.enabled);
@@ -985,12 +995,44 @@ pub(super) async fn commit_config(state: &AppState, config: &Config) -> Result<(
     // video pipeline above, and an unchanged setting is a no-op here.
     state.webrtc.audio().reconfigure(audio_settings(config));
     let power_led = power_led_snapshot(&config.power);
-    if !previous.server.session_cookie_secure() && config.server.session_cookie_secure() {
+    let revoke_sessions =
+        !previous.server.session_cookie_secure() && config.server.session_cookie_secure();
+    if revoke_sessions {
         state.sessions.revoke_all();
     }
     *state.config.write().await = config.clone();
     if let Some(identity) = prepared_tls { state.tls.activate(identity); }
     state.proxy_protocol_updates.send_replace(config.server.proxy_protocol);
+    // A revoked HTTP client cannot release a held button. A pointer whose
+    // path/mode was changed cannot reach its old endpoint either. Use the old
+    // paths, and finish these releases under config_update before another
+    // settings change can switch back and start using them again.
+    let mut release = previous.hid.clone();
+    if !revoke_sessions {
+        if previous.hid.keyboard_device == config.hid.keyboard_device {
+            release.keyboard_device = None;
+        }
+        if previous.hid.pointer_mode == config.hid.pointer_mode {
+            if previous.hid.mouse_device == config.hid.mouse_device {
+                release.mouse_device = None;
+            }
+            if previous.hid.absolute_pointer_device == config.hid.absolute_pointer_device {
+                release.absolute_pointer_device = None;
+            }
+        }
+    }
+    if release.keyboard_device.is_some()
+        || release.mouse_device.is_some()
+        || release.absolute_pointer_device.is_some()
+    {
+        let result = state.hid.release_all(
+            release.keyboard_device, release.mouse_device, release.absolute_pointer_device,
+        ).await.map_err(map_hid_error);
+        state.metrics.record_hid(&result);
+        if let Err(error) = result {
+            tracing::warn!(error = %error.message, "release after configuration change failed");
+        }
+    }
     state.power.set_power_led_config(power_led).await;
     state.hid.set_keyboard_device(config.hid.keyboard_device.clone());
     state.notifier.update_config(config.notifications.clone());
@@ -1106,6 +1148,140 @@ pub(super) mod tests {
             notifier: crate::notify::Notifier::new(Default::default()),
             update: OnlineUpdate::new(OnlineUpdateOptions::system(path.parent().unwrap().to_path_buf())),
         }
+    }
+
+    #[tokio::test]
+    async fn full_config_put_cannot_disable_active_tls_or_mutate_persisted_settings() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("config.json");
+        let initial = Config::default();
+        initial.save_atomic(&path).unwrap();
+        let state = test_state(initial.clone(), path.clone());
+        state.tls.activate(state.tls.prepare(&initial.server).unwrap());
+        let token = state.sessions.create().unwrap();
+        let connection = ClientConnection {
+            tls: true,
+            transport_peer: None,
+            client_addr: "127.0.0.1:50000".parse().unwrap(),
+        };
+        // Both an explicit downgrade and a legacy full update without a TLS
+        // field used to switch the active listener to plaintext HTTP.
+        for explicit in [true, false] {
+            let mut value = serde_json::to_value(&initial).unwrap();
+            value["video"]["jpeg_quality"] = json!(71);
+            if explicit {
+                value["server"]["tls"]["mode"] = json!("disabled");
+            } else {
+                value["server"].as_object_mut().unwrap().remove("tls");
+            }
+            let update: FullConfigUpdate = serde_json::from_value(value).unwrap();
+            let error = update_config(
+                State(state.clone()), ConnectInfo(connection), HeaderMap::new(), ApiJson(update),
+            ).await.unwrap_err();
+            assert_eq!(error.status, StatusCode::BAD_REQUEST);
+            assert_eq!(*state.config.read().await, initial);
+            assert_eq!(Config::load(&path).unwrap(), initial);
+            assert!(state.sessions.validate(&token).is_some());
+            assert!(state.tls.enabled());
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_http_full_updates_remain_available() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("config.json");
+        let mut initial = Config::default();
+        initial.server = config::ServerConfig::legacy_http();
+        initial.save_atomic(&path).unwrap();
+        let state = test_state(initial.clone(), path.clone());
+        let mut changed = initial;
+        changed.video.jpeg_quality = 71;
+        let connection = ClientConnection {
+            tls: false,
+            transport_peer: None,
+            client_addr: "127.0.0.1:50000".parse().unwrap(),
+        };
+        let response = update_config(
+            State(state.clone()), ConnectInfo(connection), HeaderMap::new(),
+            ApiJson(FullConfigUpdate(changed.clone())),
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(*state.config.read().await, changed);
+        assert_eq!(Config::load(&path).unwrap(), changed);
+    }
+
+    #[cfg(unix)]
+    fn drain_fake_hid(mut reader: &std::fs::File) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut chunk = [0_u8; 64];
+        while let Ok(count) = reader.read(&mut chunk) {
+            if count == 0 { break; }
+            bytes.extend_from_slice(&chunk[..count]);
+        }
+        bytes
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tls_session_revocation_releases_held_input_on_the_previous_path() {
+        let directory = TestDirectory::new();
+        let old_path = directory.0.join("hidg1");
+        let new_path = directory.0.join("hidg2");
+        let old_reader = crate::devices::hid::tests::fake_hidg(&old_path);
+        let new_reader = crate::devices::hid::tests::fake_hidg(&new_path);
+        let mut initial = Config::default();
+        initial.server = config::ServerConfig::legacy_http();
+        initial.hid.pointer_mode = PointerMode::Relative;
+        initial.hid.mouse_device = Some(old_path.clone());
+        let state = test_state(initial.clone(), directory.0.join("config.json"));
+        let token = state.sessions.create().unwrap();
+        send_mouse_press(&state, MouseClickRequest { button: 1 }).await.unwrap();
+        assert_eq!(drain_fake_hid(&old_reader), [1, 0, 0, 0]);
+
+        let mut changed = initial;
+        changed.server.tls = config::TlsConfig::default();
+        changed.hid.mouse_device = Some(new_path);
+        let _guard = state.config_update.lock().await;
+        tokio::time::timeout(Duration::from_secs(5), commit_config(&state, &changed))
+            .await.unwrap().unwrap();
+        assert!(state.sessions.validate(&token).is_none());
+        assert!(state.tls.enabled());
+        assert_eq!(drain_fake_hid(&old_reader), [0; 4]);
+        assert!(drain_fake_hid(&new_reader).is_empty(), "release must use the old path");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pointer_path_changes_release_old_input_only_after_a_successful_save() {
+        let directory = TestDirectory::new();
+        let config_path = directory.0.join("config.json");
+        std::fs::create_dir(&config_path).unwrap(); // Make the first save fail.
+        let old_path = directory.0.join("hidg1");
+        let new_path = directory.0.join("hidg2");
+        let old_reader = crate::devices::hid::tests::fake_hidg(&old_path);
+        let new_reader = crate::devices::hid::tests::fake_hidg(&new_path);
+        let mut initial = Config::default();
+        initial.server = config::ServerConfig::legacy_http();
+        initial.hid.pointer_mode = PointerMode::Relative;
+        initial.hid.mouse_device = Some(old_path.clone());
+        let state = test_state(initial.clone(), config_path.clone());
+        let token = state.sessions.create().unwrap();
+        send_mouse_press(&state, MouseClickRequest { button: 1 }).await.unwrap();
+        assert_eq!(drain_fake_hid(&old_reader), [1, 0, 0, 0]);
+        let mut changed = initial.clone();
+        changed.hid.mouse_device = Some(new_path);
+        let _guard = state.config_update.lock().await;
+        assert!(commit_config(&state, &changed).await.is_err());
+        assert_eq!(*state.config.read().await, initial);
+        assert!(drain_fake_hid(&old_reader).is_empty(), "failed save must leave input alone");
+        std::fs::remove_dir(&config_path).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(3), commit_config(&state, &changed))
+            .await.unwrap().unwrap();
+        assert!(state.sessions.validate(&token).is_some());
+        assert_eq!(drain_fake_hid(&old_reader), [0; 4]);
+        assert!(drain_fake_hid(&new_reader).is_empty());
+        assert_eq!(*state.config.read().await, changed);
     }
 
     #[test]
