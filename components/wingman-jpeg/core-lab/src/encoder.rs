@@ -1096,6 +1096,7 @@ impl<W: JfifWrite> Encoder<W> {
         // TODO: Find out if it's possible to reuse some code from the writer
 
         let max_tables = self.components.len().min(2) as u8;
+        let restart_interval = usize::from(self.restart_interval.unwrap_or(0));
 
         for table in 0..max_tables {
             let mut dc_freq = [0u32; 257];
@@ -1114,7 +1115,13 @@ impl<W: JfifWrite> Encoder<W> {
 
                     debug_assert!(!blocks[i].is_empty());
 
-                    for block in &blocks[i] {
+                    for (block_index, block) in blocks[i].iter().enumerate() {
+                        // Sequential and progressive DC scans both restart per
+                        // block. Count the same differences that they emit.
+                        if restart_interval > 0 && block_index % restart_interval == 0 {
+                            prev_dc = 0;
+                        }
+
                         let value = block[0];
                         let diff = value - prev_dc;
                         let num_bits = get_num_bits(diff);

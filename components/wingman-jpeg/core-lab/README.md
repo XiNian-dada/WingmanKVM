@@ -9,7 +9,9 @@
 3. **纯色块融合快捷路径**：当 8×8 块的 64 个样本全部相等时，直接生成 DC 并量化它，63 个 AC 系数直接置零，跳过整块 DCT 及 AC 量化。检查完整块，不把近似纯色误当作纯色。
 4. **SIMD 分块取数**：连续采样的块用向量加载和减 128 完成 level shift；带采样步长的块保留原版路径。逐行检查边界后才读取，不越界试探。
 
-颜色采样、JPEG 画质参数、Huffman 表、元数据写入及输出格式保持原有行为。目标是输出 JPEG **逐字节一致**，而不是降低画质换速度。
+颜色采样、JPEG 画质参数、元数据写入及输出格式保持原有行为。各优化内核与 Reference 输出的 JPEG **逐字节一致**，不通过降低画质换速度。
+
+另修复一个继承自上游 0.6.1 的缺陷：同时开启优化 Huffman 表和非零重启间隔时，DC 频率收集现在与顺序/渐进扫描一致，在重启边界将预测值归零，避免遗漏实际写出的码字。这个组合的熵编码字节有意偏离上游；测试要求各本地内核与修正后的 Reference 字节一致，并用独立解码器验证像素与采用标准 Huffman 表的未修改上游一致。未受影响的模式（包括无重启间隔的顺序/渐进优化表模式）仍要求与未修改上游字节一致。
 
 `DctBackend` 用于消融比较：
 
@@ -62,6 +64,6 @@ nice -n 10 taskset -c 4 target/release/examples/deep_compare noise 15
 
 保留原作者、原文档 [UPSTREAM_README.md](UPSTREAM_README.md)、原包清单 [UPSTREAM_Cargo.toml](UPSTREAM_Cargo.toml)、[MIT](LICENSE-MIT)、[Apache-2.0](LICENSE-APACHE)及 [IJG 声明](LICENSE-IJG)。**This software is based in part on the work of the Independent JPEG Group.** 原版 DCT 来自 IJG/mozjpeg 与 LL&M 算法；保留在未修改的 `src/fdct.rs` 中。
 
-相对上游只修改三个既有源文件：`src/lib.rs`（ARM 模块和诊断导出）、`src/encoder.rs`（实现选择和融合调用点）、`src/quantization.rs`（紧凑的 ARM 表）。新增内核位于 `src/neon_dct.rs`、`src/neon_quant.rs`，诊断位于 `src/diagnostics.rs`。其余上游源文件逐字节保留，校验和见 [UPSTREAM_SHA256.json](UPSTREAM_SHA256.json)，可运行 `python3 scripts/verify_upstream.py <上游源码路径>` 核验。
+相对上游只修改三个既有源文件：`src/lib.rs`（ARM 模块和诊断导出）、`src/encoder.rs`（实现选择、融合调用点及优化 Huffman 表的重启预测值修复）、`src/quantization.rs`（紧凑的 ARM 表）。新增内核位于 `src/neon_dct.rs`、`src/neon_quant.rs`，诊断位于 `src/diagnostics.rs`。其余上游源文件逐字节保留，校验和见 [UPSTREAM_SHA256.json](UPSTREAM_SHA256.json)，可运行 `python3 scripts/verify_upstream.py <上游源码路径>` 核验。
 
-本实验 `publish=false`。当前 Cargo 包还通过本地路径依赖上级研究组件；具体拆包、许可声明汇总、CI 接入与发布方式待决定。
+本实验 `publish=false`。当前 Cargo 包还通过本地路径依赖上级研究组件；测试已纳入仓库回归及原生 ARM64 发布门禁，独立拆包、许可声明汇总与发布方式仍待决定。
