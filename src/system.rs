@@ -321,7 +321,7 @@ fn read_linux_meminfo() -> Option<MemoryMetrics> {
 
 fn parse_meminfo_str(content: &str) -> Option<MemoryMetrics> {
     let mut mem_total_kb = 0u64;
-    let mut mem_avail_kb = 0u64;
+    let mut mem_avail_kb = None;
     let mut mem_free_kb = 0u64;
     let mut buffers_kb = 0u64;
     let mut cached_kb = 0u64;
@@ -330,7 +330,7 @@ fn parse_meminfo_str(content: &str) -> Option<MemoryMetrics> {
         if let Some(rest) = line.strip_prefix("MemTotal:") {
             mem_total_kb = parse_kb(rest);
         } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            mem_avail_kb = parse_kb(rest);
+            mem_avail_kb = Some(parse_kb(rest));
         } else if let Some(rest) = line.strip_prefix("MemFree:") {
             mem_free_kb = parse_kb(rest);
         } else if let Some(rest) = line.strip_prefix("Buffers:") {
@@ -344,11 +344,9 @@ fn parse_meminfo_str(content: &str) -> Option<MemoryMetrics> {
         return None;
     }
 
-    let available_kb = if mem_avail_kb > 0 {
-        mem_avail_kb
-    } else {
-        mem_free_kb + buffers_kb + cached_kb
-    };
+    // Zero is a real exhausted-memory reading. Only older kernels without
+    // MemAvailable need the approximate free + buffers + cache fallback.
+    let available_kb = mem_avail_kb.unwrap_or(mem_free_kb + buffers_kb + cached_kb);
 
     let total_bytes = mem_total_kb * 1024;
     let free_bytes = available_kb * 1024;
@@ -435,5 +433,19 @@ Cached:          1400000 kB
         assert_eq!(mem.free_bytes, (500000 + 100000 + 1400000) * 1024);
         assert_eq!(mem.used_bytes, (4000000 - 2000000) * 1024);
         assert!((mem.percent - 50.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn zero_available_memory_reports_exhaustion_instead_of_using_cache() {
+        let mem = parse_meminfo_str(concat!(
+            "MemTotal: 4000000 kB\n",
+            "MemAvailable: 0 kB\n",
+            "MemFree: 1000 kB\n",
+            "Buffers: 100000 kB\n",
+            "Cached: 1000000 kB\n",
+        )).unwrap();
+        assert_eq!(mem.free_bytes, 0);
+        assert_eq!(mem.used_bytes, mem.total_bytes);
+        assert_eq!(mem.percent, 100.0);
     }
 }

@@ -170,6 +170,12 @@ impl AuditFile {
     /// Up to `limit` entries in reverse append order. The rotated file is only
     /// read when the active one holds fewer than `limit` parseable entries.
     fn read_newest(&self, limit: usize) -> io::Result<Vec<AuditEntry>> {
+        // Rotation changes both names. Keep a single snapshot of this pair
+        // instead of reading the active file again after it becomes `.1`.
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut newest = Vec::new();
         for path in [&self.path, &self.rotated] {
             let remaining = limit.saturating_sub(newest.len());
@@ -475,6 +481,38 @@ mod tests {
         assert_eq!(entries[0].detail.as_deref(), Some("second"));
         assert_eq!(entries[1].detail.as_deref(), Some("first"));
         assert_eq!(log.read_latest(1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn readers_wait_for_rotation_to_publish_the_new_active_log() {
+        let directory = TestDirectory::new();
+        let log = AuditLog::new(&directory.0);
+        let previous = entry_at(AuditEvent::ConfigChanged, 1, "previous");
+        let current = entry_at(AuditEvent::ConfigChanged, 2, "current");
+        log.append(&previous).unwrap();
+
+        // Pause a writer between the real rotate and the new active append.
+        let writing = log.main.write_lock.lock().unwrap();
+        log.main.rotate().unwrap();
+        let (started, ready) = std::sync::mpsc::channel();
+        let (result, received) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn({
+            let log = log.clone();
+            move || {
+                started.send(()).unwrap();
+                result.send(log.read_latest(10)).unwrap();
+            }
+        });
+        ready.recv().unwrap();
+        let intermediate = received.recv_timeout(std::time::Duration::from_millis(100));
+        let mut line = serde_json::to_vec(&current).unwrap();
+        line.push(b'\n');
+        fs::write(&log.main.path, line).unwrap();
+        drop(writing);
+        assert!(intermediate.is_err(), "reader observed an incomplete rotation");
+        let entries = received.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap();
+        reader.join().unwrap();
+        assert_eq!(entries, [current, previous]);
     }
 
     #[test]
