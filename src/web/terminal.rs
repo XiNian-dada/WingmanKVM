@@ -171,13 +171,11 @@ pub(super) async fn reap_terminal_child(mut child: Box<dyn Child + Send + Sync>)
 }
 
 pub(super) fn terminal_command() -> CommandBuilder {
-    let mut cmd = if std::path::Path::new("/usr/bin/sudo").exists() {
-        let mut c = CommandBuilder::new("sudo");
-        c.args(["-n", "-u", "wingman", "/bin/bash", "-l"]);
-        c
-    } else {
-        CommandBuilder::new("/bin/bash")
-    };
+    // sudo is an installed runtime dependency and enforces the separation
+    // between the service and maintenance accounts. If it is unavailable,
+    // fail the PTY spawn instead of exposing a shell as the service user.
+    let mut cmd = CommandBuilder::new("sudo");
+    cmd.args(["-n", "-u", "wingman", "/bin/bash", "-l"]);
     cmd.env("TERM", "xterm-256color");
     cmd.env("HOME", "/home/wingman");
     cmd.cwd("/");

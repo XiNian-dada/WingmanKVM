@@ -686,7 +686,10 @@ fn request_error(error: reqwest::Error) -> ApiError {
             "下载重定向过多或目标不是 http/https",
         )
     } else {
-        ApiError::new(StatusCode::BAD_GATEWAY, format!("下载请求失败：{error}"))
+        // Signed download URLs and HTTP userinfo can carry credentials. The
+        // status is retained and displayed after the transfer, so preserve the
+        // error category without copying the URL into that public diagnostic.
+        ApiError::new(StatusCode::BAD_GATEWAY, format!("下载请求失败：{}", error.without_url()))
     }
 }
 
@@ -950,6 +953,63 @@ mod tests {
     fn sha256(contents: &[u8]) -> String {
         use sha2::Digest as _;
         format!("{:x}", Sha256::digest(contents))
+    }
+
+    #[tokio::test]
+    async fn failed_download_status_does_not_retain_signed_url_credentials() {
+        // Accept the request, then close before any response headers arrive.
+        // This produces a real reqwest transport error containing its URL.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 4096];
+            tokio::io::AsyncReadExt::read(&mut socket, &mut request).await.unwrap();
+        });
+        let harness = Harness::new(1024);
+        let job = harness.start(
+            format!("http://download-user:private-password@{address}/private-image.iso?signature=private-token"),
+            None, Some("disk.iso".into()),
+        ).await.unwrap();
+        let failed = harness.wait_for(&job.id, &[DownloadState::Failed]).await;
+        peer.await.unwrap();
+        assert_eq!(failed.code, Some(StatusCode::BAD_GATEWAY.as_u16()));
+        let text = serde_json::to_string(&failed).unwrap();
+        for secret in ["download-user", "private-password", "private-image", "signature", "private-token"] {
+            assert!(!text.contains(secret), "download status retained a URL component");
+        }
+        assert!(!harness.dir.path().join("disk.iso").exists());
+        assert!(harness.partials().is_empty());
+    }
+
+    #[tokio::test]
+    async fn download_http_errors_and_timeouts_do_not_echo_url_credentials() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route("/denied.iso", get(|| async { StatusCode::UNAUTHORIZED }))
+            .route("/slow.iso", get(|| async {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                StatusCode::OK
+            }));
+        let task = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+        let _server = TestServer { address, task };
+        let harness = Harness::new(1024);
+        let job = harness.start(
+            format!("http://download-user:private-password@{address}/denied.iso?signature=private-token"),
+            None, Some("disk.iso".into()),
+        ).await.unwrap();
+        let failed = harness.wait_for(&job.id, &[DownloadState::Failed]).await;
+        assert_eq!(failed.code, Some(StatusCode::BAD_GATEWAY.as_u16()));
+        assert_eq!(failed.error.as_deref(), Some("远端返回 HTTP 401"));
+
+        let error = reqwest::Client::builder().no_proxy().build().unwrap()
+            .get(format!("http://download-user:private-password@{address}/slow.iso?signature=private-token"))
+            .timeout(Duration::from_millis(100)).send().await.unwrap_err();
+        assert!(error.is_timeout());
+        let error = request_error(error);
+        assert_eq!(error.status, StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(error.message, "下载连接超时");
     }
 
     fn install_storage_job(harness: &Harness) -> Arc<DownloadJob> {
