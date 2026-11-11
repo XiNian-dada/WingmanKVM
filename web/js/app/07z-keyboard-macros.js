@@ -655,6 +655,12 @@ function cancelMacroPlayback() {
   shared.macroPlayback.canceled = true;
   setMacroPlayStatus(tr('正在取消…'));
 }
+function resetKeyboardMacroSession() {
+  cancelMacroPlayback();
+  macroRecording = null;
+  macroPendingSteps = [];
+  updateMacroRecordingIndicator();
+}
 function startKeyboardMacro(macro) {
   if (!macro || !Array.isArray(macro.steps) || !macro.steps.length) return;
   if (shared.macroPlayback) {
@@ -786,4 +792,4 @@ export function init() {
     });
 }
 
-export { recordMacroKey, renderKeyboardMacroMenu };
+export { recordMacroKey, renderKeyboardMacroMenu, resetKeyboardMacroSession };

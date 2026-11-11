@@ -9,6 +9,7 @@ import { shouldVideoRun, startVideo, stopVideo } from './07-video.js';
 import { isPipActive } from './07a-pip.js';
 import { recordMacroKey, renderKeyboardMacroMenu } from './07z-keyboard-macros.js';
 import { setInputSocketLostHandler } from './08a-input-socket.js';
+import { cancelTouchGesture } from './08b-touch.js';
 import { refreshStatus } from './10-workspace-status.js';
 
 let panStartX = 0;
@@ -1087,6 +1088,7 @@ function forgetPointerButtons() {
 // Background releases (blur, logout, pause) are best effort; the explicit
 // "release keys" button passes `strict` so the user learns if it failed.
 function releaseAll({ strict = false } = {}) {
+  cancelTouchGesture();
   forgetPointerButtons();
   resetVirtualModifiers();
   const released = postReleaseAll();
@@ -1095,6 +1097,7 @@ function releaseAll({ strict = false } = {}) {
 // The physical button may stay down after this; nothing presses it again until
 // the user lifts it and presses anew.
 function releaseHeldButtons() {
+  cancelTouchGesture();
   if (!heldButtons && !pressesInFlight) return;
   forgetPointerButtons();
   postReleaseAll().catch(() => {});

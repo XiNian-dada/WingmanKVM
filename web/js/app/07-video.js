@@ -766,4 +766,4 @@ export function init() {
   window.addEventListener('pagehide', stopRecording);
 }
 
-export { drawLiveFrame, liveVideoSize, renderVideoUi, restartVideo, shouldVideoRun, startVideo, stopVideo };
+export { drawLiveFrame, liveVideoSize, renderVideoUi, restartVideo, shouldVideoRun, startVideo, stopRecording, stopVideo };

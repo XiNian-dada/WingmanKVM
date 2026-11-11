@@ -3,6 +3,7 @@
 // entry here rather than a key threaded through the HTML.
 const PHRASES = {
   'zh-TW': {
+    '配置已导入，请刷新页面以更新控制台。': '設定已匯入，請重新整理頁面以更新控制台。',
     '视频自动尝试顺序': '視訊自動嘗試順序',
     '拖动手柄或点击上下箭头调整顺序。仅影响自动播放，保存在当前浏览器中，调整后立即生效。': '拖動把手或點擊上下箭頭調整順序。僅影響自動播放，儲存在目前瀏覽器中，調整後立即生效。',
     '拖动调整顺序': '拖動調整順序',
@@ -841,6 +842,7 @@ const PHRASES = {
     "音频设备必须是 ALSA 设备名，例如 plughw:CARD=MS2109,DEV=0": "音訊裝置必須是 ALSA 裝置名，例如 plughw:CARD=MS2109,DEV=0",
   },
   en: {
+    '配置已导入，请刷新页面以更新控制台。': 'Configuration imported. Reload the page to update the console.',
     '视频自动尝试顺序': 'Automatic video order',
     '拖动手柄或点击上下箭头调整顺序。仅影响自动播放，保存在当前浏览器中，调整后立即生效。': 'Drag the handles or use the arrows to reorder. Applies to automatic playback, is saved in this browser, and takes effect immediately.',
     '拖动调整顺序': 'Drag to reorder',

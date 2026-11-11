@@ -2,8 +2,8 @@ import { shared } from './state.js';
 import { $, $$ } from './00-core.js';
 import { getSetting, setSetting, SETTING_DEFAULTS } from './00-settings.js';
 import { t } from './01-i18n.js';
-import { request, toast } from './03-session.js';
-import { setVideoRendering, unwrapConfig, videoAutoOrder, setVideoAutoOrder } from './04-video-settings.js';
+import { request, showState, toast } from './03-session.js';
+import { applyBootstrap, setVideoRendering, unwrapConfig, videoAutoOrder, setVideoAutoOrder } from './04-video-settings.js';
 import { restartVideo } from './07-video.js';
 import { setQualityOverlayEnabled } from './07b-quality.js';
 import { setAdaptiveBitrateEnabled } from './07c-adaptive-bitrate.js';
@@ -89,6 +89,7 @@ const configImportDialog = $('#config-import-dialog');
 const configImportConfirm = $('#config-import-confirm');
 let pendingConfigImport = null;
 let configImportBusy = false;
+let configImportGeneration = 0;
 
 async function configResponseError(response, fallback) {
   try {
@@ -193,6 +194,7 @@ function openConfigImportDialog() {
 }
 
 function resetConfigImportDialog() {
+  configImportGeneration++;
   pendingConfigImport = null;
   configImportBusy = false;
   if (configImportConfirm) configImportConfirm.disabled = true;
@@ -213,6 +215,8 @@ async function previewConfigImport(file) {
   if (!file || !configImportDialog) return;
   resetConfigImportDialog();
   openConfigImportDialog();
+  const generation = configImportGeneration;
+  const current = () => generation === configImportGeneration && configImportDialog.open;
   if (file.size > 256 * 1024) {
     setConfigImportStatus('配置文件超过 256 KiB 限制', true);
     return;
@@ -221,13 +225,18 @@ async function previewConfigImport(file) {
   try {
     text = await file.text();
   } catch (_) {
+    if (!current()) return;
     setConfigImportStatus('无法读取配置文件', true);
     return;
   }
-  pendingConfigImport = text;
+  if (!current()) return;
   configImportBusy = true;
   try {
     const preview = await request('/api/config/import/preview', { method: 'POST', body: text });
+    if (!current()) return;
+    // Only the document whose diff is visible may be confirmed. A cancelled
+    // file read or request must never replace a later preview.
+    pendingConfigImport = text;
     const changes = Array.isArray(preview.changes) ? preview.changes : [];
     renderConfigChanges(changes);
     const summary = $('#config-import-summary');
@@ -241,18 +250,21 @@ async function previewConfigImport(file) {
       );
     }
   } catch (err) {
+    if (!current()) return;
     pendingConfigImport = null;
     renderConfigChanges([]);
     const summary = $('#config-import-summary');
     if (summary) summary.textContent = '';
     setConfigImportStatus(`导入失败：${err.message}`, true);
   } finally {
-    configImportBusy = false;
+    if (current()) configImportBusy = false;
   }
 }
 
 async function applyConfigImport() {
   if (!pendingConfigImport || configImportBusy || !configImportConfirm) return;
+  const generation = configImportGeneration;
+  const current = () => generation === configImportGeneration && configImportDialog.open;
   configImportBusy = true;
   configImportConfirm.disabled = true;
   try {
@@ -260,6 +272,7 @@ async function applyConfigImport() {
       method: 'POST',
       body: pendingConfigImport,
     });
+    if (!current()) return;
     pendingConfigImport = null;
     const count = Array.isArray(result.changes) ? result.changes.length : 0;
     if (result.restart_required) {
@@ -270,11 +283,25 @@ async function applyConfigImport() {
       setConfigImportStatus(`配置导入成功：共 ${count} 处更改。`);
     }
     toast('配置导入成功');
+    try {
+      const bootstrap = await request('/api/bootstrap');
+      if (!current()) return;
+      shared.bootstrap = bootstrap;
+      if (!bootstrap.authenticated) {
+        showState('login');
+        return;
+      }
+      applyBootstrap();
+      syncSettingsDialogUi();
+    } catch (_) {
+      if (current()) setConfigImportStatus('配置已导入，请刷新页面以更新控制台。', true);
+    }
   } catch (err) {
+    if (!current()) return;
     setConfigImportStatus(`导入失败：${err.message}`, true);
     configImportConfirm.disabled = false;
   } finally {
-    configImportBusy = false;
+    if (current()) configImportBusy = false;
   }
 }
 
@@ -447,6 +474,9 @@ export function init() {
   $('#config-import-cancel')?.addEventListener('click', closeConfigImportDialog);
   $('#config-import-dialog-close')?.addEventListener('click', closeConfigImportDialog);
   configImportDialog?.addEventListener('cancel', () => resetConfigImportDialog());
+  configImportDialog?.addEventListener('close', () => {
+    if (!configImportDialog.open) resetConfigImportDialog();
+  });
   configImportDialog?.addEventListener('click', (event) => {
     if (event.target === configImportDialog) closeConfigImportDialog();
   });

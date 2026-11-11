@@ -5,7 +5,8 @@ import { t } from './01-i18n.js';
 import { fitConsoleToVideo } from './02-theme-layout.js';
 import { applyBootstrap } from './04-video-settings.js';
 import { scanDevices, updateSetupCapabilities } from './06-devices.js';
-import { startVideo, stopVideo } from './07-video.js';
+import { startVideo, stopRecording, stopVideo } from './07-video.js';
+import { resetKeyboardMacroSession } from './07z-keyboard-macros.js';
 import { stopInput } from './08-input.js';
 import {
   connectInputSocket, disconnectInputSocket, HID_SOCKET_ROUTES, inputSocketReady, sendOverInputSocket,
@@ -16,6 +17,8 @@ import { refreshMedia, setMediaSessionActive } from './11-media.js';
 import { refreshPasskeys, updateLoginPasskeyUI } from './12-passkey.js';
 
 let toastTimer = 0;
+let sessionGeneration = 0;
+let visibleState = null;
 const setupGuides = {
   account: {
     kicker: '01 / 管理员',
@@ -140,10 +143,11 @@ async function request(url, options = {}) {
   const headers = new Headers(options.headers || {});
   if (options.body && !(options.body instanceof FormData) && !headers.has('content-type'))
     headers.set('content-type', 'application/json');
+  const generation = sessionGeneration;
   const response = await fetch(url, { ...options, headers, cache: 'no-store', credentials: 'same-origin' });
   const type = response.headers.get('content-type') || '';
   const data = type.includes('json') ? await response.json() : await response.text();
-  if (response.status === 401 && url !== '/api/login' && !app.classList.contains('hidden')) {
+  if (response.status === 401 && generation === sessionGeneration && url !== '/api/login' && !app.classList.contains('hidden')) {
     clearAuthSecrets({ token: true });
     shared.bootstrap.authenticated = false;
     stopInput();
@@ -235,6 +239,10 @@ function hardwareFrom(form) {
 }
 function showState(state) {
   const wasMain = !app.classList.contains('hidden');
+  if (visibleState !== state) {
+    visibleState = state;
+    sessionGeneration++;
+  }
   if (state === 'main') clearAuthSecrets({ token: true });
   else if (state === 'login' && wasMain) clearAuthSecrets({ token: true });
   $('#boot-panel').classList.add('hidden');
@@ -267,6 +275,13 @@ function showState(state) {
       terminalConnect();
     }
   } else {
+    // Modal dialogs live in the top layer even when #app is hidden. End
+    // their pending actions and clear unsaved credentials before login.
+    $$('dialog[open]').reverse().forEach((dialog) => dialog.close());
+    $$('#notify-config input[type="password"],#notify-config [name="webhook_url"],#tls-config input[type="file"],#paste-key-text')
+      .forEach((input) => (input.value = ''));
+    resetKeyboardMacroSession();
+    stopRecording();
     terminalDisconnect();
     stopInput();
     stopVideo();

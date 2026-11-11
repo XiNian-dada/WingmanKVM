@@ -26,6 +26,7 @@ let touchGesture = 'none',
   touchLastY = 0;
 
 function touchClick(clientX, clientY, button) {
+  if (!inputEnabled()) return;
   if (absoluteMode()) {
     const point = mapAbsolute(clientX, clientY);
     if (!point) return;
@@ -37,6 +38,7 @@ function touchClick(clientX, clientY, button) {
     request('/api/mouse/click', { method: 'POST', body: JSON.stringify({ button }) }).catch(handleHidError);
 }
 function touchScroll(clientX, clientY, wheel) {
+  if (!inputEnabled()) return;
   if (absoluteMode()) {
     const point = mapAbsolute(clientX, clientY);
     if (!point) return;
@@ -56,6 +58,12 @@ function touchMidpoint() {
 function cancelLongPress() {
   clearTimeout(touchLongPress);
   touchLongPress = 0;
+}
+export function cancelTouchGesture() {
+  cancelLongPress();
+  touches.clear();
+  takeoverTouches.clear();
+  touchGesture = 'none';
 }
 function claimTouch(event) {
   if (event.pointerType !== 'touch') return false;
@@ -177,4 +185,7 @@ export function init() {
   );
   viewport.addEventListener('pointerup', endTouch, true);
   viewport.addEventListener('pointercancel', endTouch, true);
+  viewport.addEventListener('lostpointercapture', (event) => {
+    if (event.pointerType === 'touch' && touches.has(event.pointerId)) cancelTouchGesture();
+  });
 }

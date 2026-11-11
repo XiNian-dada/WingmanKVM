@@ -4685,6 +4685,242 @@ def media_pending_operation(browser, port, checks):
         context.close()
 
 
+def config_import_ignores_abandoned_previews(browser, port, checks):
+    """A cancelled preview cannot replace the document currently being approved."""
+    context, page = new_page(browser, State(), port)
+    held, applied = [], []
+    try:
+        page.route("**/api/config/import/preview", lambda route: held.append(route))
+        page.route("**/api/config/import", lambda route: (
+            applied.append(json.loads(route.request.post_data)),
+            route.fulfill(status=200, content_type="application/json",
+                          body='{"changes":[],"restart_required":false}')))
+        page.click("#settings-toggle")
+
+        def choose(marker):
+            config = bootstrap_payload(State())["config"]
+            config["video"]["device"] = marker
+            document = {"format": "wingmankvm-config", "version": 1, "config": config}
+            page.set_input_files("#config-import-file", files={
+                "name": marker + ".json", "mimeType": "application/json",
+                "buffer": json.dumps(document).encode()})
+            page.wait_for_selector("#config-import-dialog[open]")
+            assert ui_harness.wait_until(page, lambda: len(held) >= (1 if marker == "old" else 2))
+
+        def answer(route, marker):
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                "changes": [{"path": "video.device", "old": "/dev/video0", "new": marker}],
+                "restart_required": False}))
+
+        choose("old")
+        page.click("#config-import-cancel")
+        choose("current")
+        answer(held[1], "current")
+        page.wait_for_function("document.querySelector('#config-import-diff').textContent.includes('current')")
+        answer(held[0], "old")
+        page.wait_for_timeout(150)
+        diff = page.locator("#config-import-diff").inner_text()
+        check(checks, "current" in diff and "old" not in diff,
+              "abandoned_config_preview_cannot_replace_current_diff", diff)
+        page.click("#config-import-confirm")
+        assert ui_harness.wait_until(page, lambda: bool(applied))
+        check(checks, len(applied) == 1 and applied[0]["config"]["video"]["device"] == "current",
+              "confirmed_config_matches_visible_preview", applied)
+    finally:
+        context.close()
+
+
+def touch_gesture_stops_on_release(browser, port, checks):
+    """A held touch cannot click after the user releases input or changes tabs."""
+    state = State(pointer_mode="relative")
+    context, page = new_page(browser, state, port)
+    touch = """(type) => document.querySelector('#video-viewport').dispatchEvent(
+      new PointerEvent(type, {pointerId: 11, pointerType: 'touch', isPrimary: true,
+        clientX: 200, clientY: 200, bubbles: true, cancelable: true, button: 0}))"""
+    try:
+        page.click("#input-state")
+        page.evaluate(touch, "pointerdown")
+        page.click("#input-state")
+        page.wait_for_timeout(700)
+        page.evaluate(touch, "pointerup")
+        page.wait_for_timeout(100)
+        check(checks, not state.mouse_posts, "released_touch_does_not_send_delayed_click", state.mouse_posts)
+
+        page.click("#input-state")
+        page.evaluate(touch, "pointerdown")
+        page.evaluate("window.dispatchEvent(new Event('blur'))")
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        page.wait_for_timeout(700)
+        page.evaluate(touch, "pointerup")
+        page.wait_for_timeout(100)
+        check(checks, not state.mouse_posts, "focus_return_does_not_revive_abandoned_touch", state.mouse_posts)
+
+        page.evaluate(touch, "pointerdown")
+        page.evaluate(touch, "pointerup")
+        assert ui_harness.wait_until(page, lambda: bool(state.mouse_posts))
+        check(checks, len(state.mouse_posts) == 1 and state.mouse_posts[0][1].get("button") == 1,
+              "fresh_touch_still_clicks_after_cancellation", state.mouse_posts)
+    finally:
+        context.close()
+
+
+def session_expiry_closes_dialogs_and_stale_responses(browser, port, checks):
+    """Expired sessions release the login UI; old 401s cannot end a fresh login."""
+    context, page = new_page(browser, State(), port)
+    sessions, audits = [], []
+    try:
+        page.route("**/api/sessions", lambda route: sessions.append(route))
+        page.route("**/api/audit?*", lambda route: audits.append(route))
+        page.route("**/api/login", lambda route: route.fulfill(
+            status=200, content_type="application/json", body='{"ok":true}'))
+        page.click("#settings-toggle")
+        assert ui_harness.wait_until(page, lambda: bool(sessions) and bool(audits))
+        page.locator('#notify-config [name="ntfy_token"]').fill("synthetic-unsaved-token")
+        audits[0].fulfill(status=401, content_type="application/json", body='{"error":"expired"}')
+        page.wait_for_selector("#login-form:not(.hidden)")
+        check(checks, page.locator("dialog[open]").count() == 0,
+              "expired_session_closes_console_dialogs")
+        check(checks, page.locator('#notify-config [name="ntfy_token"]').input_value() == "",
+              "expired_session_clears_unsaved_notification_token")
+        page.locator('#login-form [name="username"]').fill("reviewer")
+        page.locator('#login-form [name="password"]').fill("Synthetic-login-123!")
+        page.locator('#login-form button[type="submit"]').click()
+        page.wait_for_selector("#app:not(.hidden)")
+        sessions[0].fulfill(status=401, content_type="application/json", body='{"error":"old session expired"}')
+        page.wait_for_timeout(150)
+        check(checks, page.locator("#app").is_visible(),
+              "stale_unauthorized_response_cannot_end_new_session")
+    finally:
+        context.close()
+
+
+def imported_config_refreshes_forms(browser, port, checks):
+    """Import updates current controls, including optional paths cleared to null."""
+    state = State()
+    context, page = new_page(browser, state, port)
+    bootstrap = bootstrap_payload(state)
+    bootstrap["config"]["media"].update(lun_path="/old/lun", image_directory="/old/images")
+    try:
+        page.route("**/api/bootstrap", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(bootstrap)))
+        page.reload(wait_until="load")
+        page.wait_for_selector("#app:not(.hidden)")
+        page.route("**/api/config/import/preview", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps({
+                "changes": [{"path": "video.device", "old": "/dev/video0", "new": None}],
+                "restart_required": False})))
+
+        def apply(route):
+            bootstrap["config"]["video"].update(device=None, width=1920, height=1080)
+            bootstrap["config"]["media"].update(lun_path=None, image_directory=None)
+            route.fulfill(status=200, content_type="application/json",
+                          body='{"changes":[],"restart_required":false}')
+
+        page.route("**/api/config/import", apply)
+        document = {"format": "wingmankvm-config", "version": 1,
+                    "config": json.loads(json.dumps(bootstrap["config"]))}
+        document["config"]["video"].update(device=None, width=1920, height=1080)
+        document["config"]["media"].update(lun_path=None, image_directory=None)
+        page.click("#settings-toggle")
+        page.set_input_files("#config-import-file", files={"name": "config.json",
+            "mimeType": "application/json", "buffer": json.dumps(document).encode()})
+        page.locator("#config-import-confirm").click()
+        page.wait_for_function("document.querySelector('#video-config [name=device]').value === ''")
+        values = page.evaluate("""() => ({
+          resolution: document.querySelector('#video-config [name=resolution_preset]').value,
+          lun: document.querySelector('#media-config [name=lun_path]').value,
+          images: document.querySelector('#media-config [name=image_directory]').value
+        })""")
+        check(checks, values == {"resolution": "1920x1080", "lun": "", "images": ""},
+              "imported_config_updates_forms_and_clears_removed_paths", values)
+    finally:
+        context.close()
+
+
+def settings_controls_have_accessible_names(browser, port, checks):
+    context, page = new_page(browser, State(), port)
+    try:
+        page.click("#settings-toggle")
+        for language in ["zh-CN", "en"]:
+            if language == "en":
+                page.locator("#settings-dialog [data-settings-close]").click()
+                page.click("#lang-toggle")
+                page.click('[data-lang="en"]')
+                page.click("#settings-toggle")
+            for control in ["setting-suppress-hid-timeout", "setting-capture-pulse", "setting-release-toast",
+                            "setting-render-pixelated", "setting-auto-inspector", "setting-adaptive-bitrate",
+                            "setting-target-layout", "setting-proxy-protocol"]:
+                item = page.locator("#" + control)
+                label_id = item.get_attribute("aria-labelledby")
+                text = page.locator("#" + label_id).inner_text() if label_id else ""
+                role = "combobox" if item.evaluate("e => e.tagName") == "SELECT" else "checkbox"
+                check(checks, bool(text) and page.get_by_role(role, name=text, exact=True).count() == 1,
+                      "settings_named_" + control + "_" + language, text)
+    finally:
+        context.close()
+
+
+def session_expiry_ends_recording(browser, port, checks):
+    """A console session cannot keep recording keys or video after it ends."""
+    state = State()
+    state.video.update(state="ready", message="", last_frame_age_ms=10)
+    context, page = new_page(browser, state, port)
+    try:
+        wait_mjpeg_playing(page)
+        page.click("#record")
+        page.wait_for_function("document.querySelector('#record').getAttribute('aria-pressed') === 'true'")
+        page.click("#quick-more-toggle")
+        page.click("#quick-macro-record")
+        page.keyboard.press("a")
+        check(checks, page.locator("#macro-recording").is_visible(), "macro_recording_started_before_expiry")
+        page.wait_for_timeout(1100)
+        page.route("**/api/sessions", lambda route: route.fulfill(
+            status=401, content_type="application/json", body='{"error":"expired"}'))
+        with page.expect_download(timeout=8000) as clip:
+            page.click("#settings-toggle")
+        page.wait_for_selector("#login-form:not(.hidden)")
+        check(checks, page.get_attribute("#record", "aria-pressed") == "false"
+              and clip.value.suggested_filename.endswith(".webm"),
+              "session_expiry_stops_and_saves_current_recording")
+        check(checks, page.locator("#macro-recording").evaluate("e => e.classList.contains('hidden')"),
+              "session_expiry_discards_unsaved_macro_recording")
+        check(checks, page.locator("dialog[open]").count() == 0,
+              "recording_cleanup_does_not_open_dialog_after_expiry")
+    finally:
+        context.close()
+
+
+def notification_save_supersedes_pending_refresh(browser, port, checks):
+    """An old settings GET must not restore values from before a successful save."""
+    context, page = new_page(browser, State(), port)
+    held = []
+    saved = []
+    try:
+        def config(route):
+            if route.request.method == "GET":
+                held.append(route)
+                return
+            patch = json.loads(route.request.post_data)["notifications"]
+            saved.append(patch)
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"notifications": patch}))
+
+        page.route("**/api/config", config)
+        page.click("#settings-toggle")
+        assert ui_harness.wait_until(page, lambda: bool(held))
+        page.locator('#notify-config [name="rate_limit_seconds"]').fill("120")
+        page.locator('#notify-config button[type="submit"]').click()
+        assert ui_harness.wait_until(page, lambda: bool(saved))
+        page.wait_for_function("document.querySelector('#notify-config button[type=submit]').disabled === false")
+        held[0].fulfill(status=200, content_type="application/json", body=json.dumps({
+            "notifications": {"rate_limit_seconds": 60}}))
+        page.wait_for_timeout(150)
+        value = page.locator('#notify-config [name="rate_limit_seconds"]').input_value()
+        check(checks, value == "120", "old_notification_refresh_cannot_replace_saved_values", value)
+    finally:
+        context.close()
+
+
 SCENARIOS = [
     function
     for function in list(globals().values())

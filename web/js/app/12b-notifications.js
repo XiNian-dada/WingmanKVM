@@ -64,8 +64,9 @@ function notifyPatchFromForm() {
   return patch;
 }
 async function saveNotifications(patch) {
+  const isCurrent = notifyTicket();
   const saved = await request('/api/config', { method: 'POST', body: JSON.stringify({ notifications: patch }) });
-  if (saved?.notifications) {
+  if (isCurrent() && saved?.notifications) {
     const config = unwrapConfig(shared.bootstrap);
     if (shared.bootstrap && typeof shared.bootstrap === 'object') config.notifications = saved.notifications;
     fillNotifyForm(saved.notifications);

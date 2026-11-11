@@ -205,7 +205,8 @@ function applyBootstrap() {
   const vf = $('#video-config'),
     df = $('#device-config'),
     mf = $('#media-config');
-  for (const name of ['device', 'width', 'height', 'frames_per_second', 'encoding', 'jpeg_quality'])
+  vf.elements.device.value = video.device || '';
+  for (const name of ['width', 'height', 'frames_per_second', 'encoding', 'jpeg_quality'])
     if (video[name] != null && vf.elements[name]) vf.elements[name].value = video[name];
   vf.elements.jpeg_backend.value = video.jpeg_backend || 'screen';
   vf.elements.jpeg_optimize_huffman.checked = !!video.jpeg_optimize_huffman;
@@ -235,9 +236,8 @@ function applyBootstrap() {
   df.elements.power_led_poll_interval_ms.value = led.poll_interval_ms ?? '';
   df.elements.power_led_debounce_ms.value = led.debounce_ms ?? '';
   mf.elements.enabled.checked = !!media.enabled;
-  if (media.lun_path != null) mf.elements.lun_path.value = media.lun_path;
-  if (media.lun_file != null && !media.lun_path) mf.elements.lun_path.value = media.lun_file;
-  if (media.image_directory != null) mf.elements.image_directory.value = media.image_directory;
+  mf.elements.lun_path.value = media.lun_path || media.lun_file || '';
+  mf.elements.image_directory.value = media.image_directory || '';
   $('#quality-value').textContent = vf.elements.jpeg_quality.value;
   $('#session-user').textContent = shared.bootstrap.username || shared.bootstrap.user?.username || '管理员';
   if (shared.bootstrap.client_ip)

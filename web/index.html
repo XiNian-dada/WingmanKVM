@@ -296,31 +296,31 @@
             <span class="settings-group-title" data-i18n="settings_group_input">交互与通知</span>
             <div class="settings-item">
               <div class="settings-item-copy">
-                <strong data-i18n="settings_suppress_hid">屏蔽 HID 写入超时警告</strong>
+                <strong id="setting-suppress-hid-timeout-label" data-i18n="settings_suppress_hid">屏蔽 HID 写入超时警告</strong>
                 <span data-i18n="settings_suppress_hid_desc">被控端未开机等情况下，键鼠写入超时（504）不再弹出提示；设备未就绪等其他错误仍会提示</span>
               </div>
-              <label class="switch"><input type="checkbox" id="setting-suppress-hid-timeout"><i></i></label>
+              <label class="switch"><input type="checkbox" id="setting-suppress-hid-timeout" aria-labelledby="setting-suppress-hid-timeout-label"><i></i></label>
             </div>
             <div class="settings-item">
               <div class="settings-item-copy">
-                <strong data-i18n="settings_capture_pulse">接管边缘微光脉冲</strong>
+                <strong id="setting-capture-pulse-label" data-i18n="settings_capture_pulse">接管边缘微光脉冲</strong>
                 <span data-i18n="settings_capture_pulse_desc">激活键鼠转发时，在远端画面边缘显示光晕视觉反馈</span>
               </div>
-              <label class="switch"><input type="checkbox" id="setting-capture-pulse" checked><i></i></label>
+              <label class="switch"><input type="checkbox" id="setting-capture-pulse" aria-labelledby="setting-capture-pulse-label" checked><i></i></label>
             </div>
             <div class="settings-item">
               <div class="settings-item-copy">
-                <strong data-i18n="settings_release_toast">按键释放提示</strong>
+                <strong id="setting-release-toast-label" data-i18n="settings_release_toast">按键释放提示</strong>
                 <span data-i18n="settings_release_toast_desc">执行「释放按键」或切换控制权时弹出状态提示</span>
               </div>
-              <label class="switch"><input type="checkbox" id="setting-release-toast" checked><i></i></label>
+              <label class="switch"><input type="checkbox" id="setting-release-toast" aria-labelledby="setting-release-toast-label" checked><i></i></label>
             </div>
             <div class="settings-item">
               <div class="settings-item-copy">
-                <strong>被控机键盘布局</strong>
+                <strong id="setting-target-layout-label">被控机键盘布局</strong>
                 <span>「粘贴为键入」按此布局把字符转换为物理键位；请与被控机系统内的键盘布局保持一致</span>
               </div>
-              <select id="setting-target-layout">
+              <select id="setting-target-layout" aria-labelledby="setting-target-layout-label">
                 <option value="us">美式（US QWERTY）</option>
                 <option value="uk">英式（UK）</option>
                 <option value="de">德语（DE QWERTZ）</option>
@@ -333,24 +333,24 @@
             <span class="settings-group-title" data-i18n="settings_group_display">画面与渲染</span>
             <div class="settings-item">
               <div class="settings-item-copy">
-                <strong data-i18n="settings_render_pixelated">像素锐利渲染 (Pixelated)</strong>
+                <strong id="setting-render-pixelated-label" data-i18n="settings_render_pixelated">像素锐利渲染 (Pixelated)</strong>
                 <span data-i18n="settings_render_pixelated_desc">近邻采样字符边缘无模糊滤镜，适合 BIOS 与纯文本终端</span>
               </div>
-              <label class="switch"><input type="checkbox" id="setting-render-pixelated"><i></i></label>
+              <label class="switch"><input type="checkbox" id="setting-render-pixelated" aria-labelledby="setting-render-pixelated-label"><i></i></label>
             </div>
             <div class="settings-item">
               <div class="settings-item-copy">
-                <strong data-i18n="settings_auto_inspector">宽屏默认展开面板</strong>
+                <strong id="setting-auto-inspector-label" data-i18n="settings_auto_inspector">宽屏默认展开面板</strong>
                 <span data-i18n="settings_auto_inspector_desc">屏幕宽度充足时，进入控制台默认展开右侧控制面板</span>
               </div>
-              <label class="switch"><input type="checkbox" id="setting-auto-inspector" checked><i></i></label>
+              <label class="switch"><input type="checkbox" id="setting-auto-inspector" aria-labelledby="setting-auto-inspector-label" checked><i></i></label>
             </div>
             <div class="settings-item">
               <div class="settings-item-copy">
-                <strong data-i18n="settings_adaptive_bitrate">H.264 自适应码率</strong>
+                <strong id="setting-adaptive-bitrate-label" data-i18n="settings_adaptive_bitrate">H.264 自适应码率</strong>
                 <span data-i18n="settings_adaptive_bitrate_desc">网络丢包或延迟升高时自动降低 H.264 码率，恢复后逐步回升，不超过视频设置中的码率</span>
               </div>
-              <label class="switch"><input type="checkbox" id="setting-adaptive-bitrate" checked><i></i></label>
+              <label class="switch"><input type="checkbox" id="setting-adaptive-bitrate" aria-labelledby="setting-adaptive-bitrate-label" checked><i></i></label>
             </div>
             <div class="settings-item video-order-setting">
               <div class="settings-item-copy">
@@ -368,10 +368,10 @@
             <span class="settings-group-title" data-i18n="settings_group_network">服务端网络（立即对所有连接生效）</span>
             <div class="settings-item">
               <div class="settings-item-copy">
-                <strong data-i18n="settings_ppv2">PROXY Protocol v2 (PPv2)</strong>
+                <strong data-i18n="settings_ppv2" id="setting-proxy-protocol-label">PROXY Protocol v2 (PPv2)</strong>
                 <span data-i18n="settings_ppv2_desc">解析并透传反向代理 (HAProxy / Nginx) 转发的真实客户端 IP</span>
               </div>
-              <select id="setting-proxy-protocol">
+              <select id="setting-proxy-protocol" aria-labelledby="setting-proxy-protocol-label">
                 <option value="disabled" data-i18n="proxy_disabled">关闭</option>
                 <option value="auto" data-i18n="proxy_auto">自动检测</option>
                 <option value="required" data-i18n="proxy_required">强制要求</option>
