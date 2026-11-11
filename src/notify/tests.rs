@@ -390,6 +390,81 @@ async fn disabled_events_and_channels_are_not_queued() {
 }
 
 #[tokio::test]
+async fn disabling_an_event_discards_queued_delivery_and_reenable_accepts_new_events() {
+    let (server, base) = Server::start(&[]).await;
+    let mut config = webhook_config(&base);
+    let notifier = Notifier::with_options(config.clone(), options(&base));
+    notifier.emit(EventKind::LoginFailed, "queued before disabling");
+    config.events.login_failed = false;
+    notifier.update_config(config.clone());
+    notifier.start();
+    notifier.emit(EventKind::LoginSucceeded, "queue drained");
+    wait_for_health(&notifier, |health| health.webhook.sent >= 1).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].body.contains("queue drained"));
+
+    config.events.login_failed = true;
+    notifier.update_config(config);
+    notifier.emit(EventKind::LoginFailed, "new event after reenabling");
+    wait_for_health(&notifier, |health| health.webhook.sent >= 2).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].body.contains("new event after reenabling"));
+    assert!(requests.iter().all(|request| !request.body.contains("queued before disabling")));
+}
+
+#[tokio::test]
+async fn event_policy_is_rechecked_when_a_delivery_task_starts() {
+    let (server, base) = Server::start(&[]).await;
+    let mut config = webhook_config(&base);
+    let notifier = Notifier::with_options(config.clone(), options(&base));
+    sender(&notifier).dispatch(
+        &notifier.inner.config.subscribe(),
+        message(EventKind::LoginFailed, "dispatched before disabling"),
+    );
+    // There has been no await since dispatch: the task has not run yet.
+    config.events.login_failed = false;
+    notifier.update_config(config);
+    notifier.start();
+    notifier.emit(EventKind::LoginSucceeded, "still enabled");
+    wait_for_health(&notifier, |health| health.webhook.sent >= 1).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].body.contains("still enabled"));
+}
+
+#[tokio::test]
+async fn disabling_one_event_drops_its_summary_and_preserves_other_pending_events() {
+    let (server, base) = Server::start(&[]).await;
+    let mut config = webhook_config(&base);
+    config.rate_limit_seconds = 1;
+    let notifier = Notifier::with_options(config.clone(), options(&base));
+    notifier.start();
+    notifier.emit(EventKind::LoginFailed, "first failed");
+    notifier.emit(EventKind::LoginFailed, "discard this summary");
+    notifier.emit(EventKind::LoginSucceeded, "first success");
+    notifier.emit(EventKind::LoginSucceeded, "keep this summary");
+    wait_for_health(&notifier, |health| health.webhook.sent >= 2).await;
+    config.events.login_failed = false;
+    notifier.update_config(config.clone());
+    wait_for_health(&notifier, |health| health.webhook.sent >= 3).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().any(|request| request.body.contains("keep this summary")));
+    assert!(requests.iter().all(|request| !request.body.contains("discard this summary")));
+
+    config.events.login_failed = true;
+    notifier.update_config(config);
+    notifier.emit(EventKind::LoginFailed, "fresh after enabling");
+    wait_for_health(&notifier, |health| health.webhook.sent >= 4).await;
+    let requests = server.requests();
+    let fresh: serde_json::Value = serde_json::from_str(&requests.last().unwrap().body).unwrap();
+    assert!(fresh["message"].as_str().unwrap().contains("fresh after enabling"));
+    assert_eq!(fresh["count"], 1);
+}
+
+#[tokio::test]
 async fn worker_delivers_emitted_events_once_per_window() {
     let (server, base) = Server::start(&[]).await;
     let notifier = Notifier::with_options(webhook_config(&base), options(&base));

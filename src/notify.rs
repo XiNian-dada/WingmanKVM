@@ -411,27 +411,37 @@ impl Notifier {
 async fn run_worker(
     mut rx: mpsc::Receiver<NotifyEvent>,
     sender: Sender,
-    config: watch::Receiver<NotificationsConfig>,
+    mut config: watch::Receiver<NotificationsConfig>,
 ) {
     let mut limiter = RateLimiter::default();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let messages = tokio::select! {
+            biased;
+            changed = config.changed() => {
+                if changed.is_err() { break; }
+                limiter.retain_enabled(&config.borrow_and_update());
+                continue;
+            }
             event = rx.recv() => {
                 let Some(event) = event else { break };
-                let window = Duration::from_secs(config.borrow().rate_limit_seconds);
+                let current = config.borrow();
+                limiter.retain_enabled(&current);
+                if !event.kind.enabled(&current) { continue; }
+                let window = Duration::from_secs(current.rate_limit_seconds);
                 limiter.offer(event, Instant::now(), window).into_iter().collect::<Vec<_>>()
             }
             _ = tick.tick() => {
-                let window = Duration::from_secs(config.borrow().rate_limit_seconds);
+                let current = config.borrow();
+                limiter.retain_enabled(&current);
+                let window = Duration::from_secs(current.rate_limit_seconds);
                 limiter.flush(Instant::now(), window)
             }
         };
         if messages.is_empty() {
             continue;
         }
-        let config = config.borrow().clone();
         for message in messages {
             sender.dispatch(&config, message);
         }
@@ -452,6 +462,12 @@ struct Slot {
 }
 
 impl RateLimiter {
+    /// Turning an event off discards its pending summary and rate window;
+    /// other enabled event kinds keep both their pending data and budget.
+    fn retain_enabled(&mut self, config: &NotificationsConfig) {
+        self.slots.retain(|kind, _| kind.enabled(config));
+    }
+
     pub fn offer(&mut self, event: NotifyEvent, now: Instant, window: Duration) -> Option<Message> {
         if let Some(slot) = self.slots.get_mut(&event.kind) {
             if now.saturating_duration_since(slot.last_sent) < window {
@@ -557,15 +573,25 @@ struct Sender {
 }
 
 impl Sender {
-    fn dispatch(&self, config: &NotificationsConfig, message: Message) {
+    fn dispatch(&self, config: &watch::Receiver<NotificationsConfig>, message: Message) {
+        let current = config.borrow();
+        if !message.event.kind.enabled(&current) {
+            return;
+        }
         for channel in Channel::ALL {
-            if !channel.enabled(config) {
+            if !channel.enabled(&current) {
                 continue;
             }
             let sender = self.clone();
             let config = config.clone();
             let message = message.clone();
             tokio::spawn(async move {
+                // Settings may change after dispatch but before this task is
+                // scheduled. Take the current policy before starting delivery.
+                let config = config.borrow().clone();
+                if !message.event.kind.enabled(&config) || !channel.enabled(&config) {
+                    return;
+                }
                 if let Err(error) = sender.deliver(channel, &config, &message).await {
                     tracing::warn!(
                         channel = channel.as_str(),
