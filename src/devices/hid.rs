@@ -1193,7 +1193,7 @@ async fn send_key(
 
     send_report(path, &report, devices).await?;
     tokio::time::sleep(Duration::from_millis(request.hold_ms.clamp(10, 500))).await;
-    send_report(path, &[0; 8], devices).await
+    send_final_release(path, &[0; 8], devices).await
 }
 
 fn relative_report(buttons: u8, dx: i8, dy: i8, wheel: i8) -> [u8; 4] {
@@ -1228,7 +1228,7 @@ async fn send_mouse_click(
     *buttons &= !request.button;
     let pressed = relative_report(*buttons | request.button, 0, 0, 0);
     send_report(path, &pressed, devices).await?;
-    send_report(path, &relative_report(*buttons, 0, 0, 0), devices).await
+    send_final_release(path, &relative_report(*buttons, 0, 0, 0), devices).await
 }
 
 /// The bit only stays set if the report went out: a failed press must not make
@@ -1278,7 +1278,14 @@ async fn send_absolute_pointer(
         }
         AbsolutePointerRequest::Click { x, y, button } => {
             let reports = absolute_click_reports(state, x, y, button)?;
-            send_all_reports(path, &reports, devices).await
+            let pressed = send_report(path, &reports[0], devices).await;
+            let released = if pressed.is_ok() {
+                send_final_release(path, &reports[1], devices).await
+            } else {
+                // Preserve the existing best-effort reset after a failed press.
+                send_report(path, &reports[1], devices).await
+            };
+            pressed.and(released)
         }
         AbsolutePointerRequest::Press { x, y, button } => {
             let was_held = state.buttons & button != 0;
@@ -1386,18 +1393,6 @@ fn absolute_scroll_reports(state: AbsolutePointerState, delta: i16) -> Vec<[u8; 
     reports
 }
 
-async fn send_all_reports<const REPORT_LENGTH: usize>(
-    path: &Path,
-    reports: &[[u8; REPORT_LENGTH]],
-    devices: &mut HidDeviceCache,
-) -> Result<(), HidError> {
-    let mut first_error = None;
-    for report in reports {
-        remember_first_error(&mut first_error, send_report(path, report, devices).await);
-    }
-    first_error.map_or(Ok(()), Err)
-}
-
 fn validate_mouse_button(button: u8) -> Result<(), HidError> {
     if matches!(button, 1 | 2 | 4) {
         Ok(())
@@ -1425,6 +1420,33 @@ async fn send_report(
 ) -> Result<(), HidError> {
     let result = send_report_once(path, report, devices).await;
     devices.record(path, &result);
+    result
+}
+
+/// A successful one-shot press owes a release even when the host briefly stops
+/// polling. Retry a timed-out release once, retaining the exact descriptor that
+/// accepted the press. Never reopen its path or replay the press. The extra
+/// WRITE_TIMEOUT budget applies only on failure, so healthy input is unchanged.
+async fn send_final_release(
+    path: &Path,
+    report: &[u8],
+    devices: &mut HidDeviceCache,
+) -> Result<(), HidError> {
+    let result = if let Some(fd) = devices.devices.get_mut(path) {
+        match write_open_report(path, report, fd).await {
+            Err(HidError::Timeout { .. }) => write_open_report(path, report, fd).await,
+            result => result,
+        }
+    } else {
+        Err(HidError::Io {
+            path: path.to_path_buf(),
+            source: io::Error::new(io::ErrorKind::NotConnected, "HID press endpoint is closed"),
+        })
+    };
+    devices.record(path, &result);
+    if result.is_err() {
+        devices.invalidate(path);
+    }
     result
 }
 
@@ -1459,6 +1481,14 @@ async fn write_cached_report(
     devices: &mut HidDeviceCache,
 ) -> Result<(), HidError> {
     let fd = devices.get_or_open(path)?;
+    write_open_report(path, report, fd).await
+}
+
+async fn write_open_report(
+    path: &Path,
+    report: &[u8],
+    fd: &mut AsyncFd<std::fs::File>,
+) -> Result<(), HidError> {
     let deadline = Instant::now() + WRITE_TIMEOUT;
 
     loop {
@@ -2227,6 +2257,94 @@ pub(crate) mod tests {
         let mut devices = HidDeviceCache::default();
         devices.devices.insert(path, fd);
         (devices, peer)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_shot_key_retries_only_release_on_the_original_device() {
+        use std::{future::Future, task::Poll};
+
+        let path = PathBuf::from("/virtual/wingmankvm-key-release");
+        let (mut devices, mut peer) = cached_test_device(path.clone());
+        peer.set_nonblocking(true).unwrap();
+        let mut fill = devices.devices[&path].get_ref().try_clone().unwrap();
+        let request = key("KeyA", 10);
+        let mut action = Box::pin(send_key(&path, &request, &mut devices));
+        let mut pressed = [0u8; 8];
+        let mut received = 0;
+        std::future::poll_fn(|cx| {
+            assert!(action.as_mut().poll(cx).is_pending());
+            match peer.read(&mut pressed[received..]) {
+                Ok(n) => received += n,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("reading the press: {error}"),
+            }
+            if received == pressed.len() { Poll::Ready(()) } else { Poll::Pending }
+        }).await;
+        assert_eq!(pressed, [0, 0, 4, 0, 0, 0, 0, 0]);
+
+        // The action is suspended after its successful press. Fill that same
+        // descriptor to emulate a USB host that stops accepting reports.
+        let filler = [0xff; 8192];
+        let mut filled = 0;
+        loop {
+            match fill.write(&filler) {
+                Ok(n) => filled += n,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("filling the fake endpoint: {error}"),
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(request.hold_ms)).await;
+        // Poll exactly once to arm the release's first write deadline, then
+        // let it expire without draining anything. No scheduling race with a
+        // host-reader thread determines whether the failure is exercised.
+        std::future::poll_fn(|cx| {
+            assert!(action.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        }).await;
+        tokio::time::sleep(WRITE_TIMEOUT + Duration::from_millis(10)).await;
+        std::future::poll_fn(|cx| {
+            assert!(action.as_mut().poll(cx).is_pending(), "release stopped after its first timeout");
+            Poll::Ready(())
+        }).await;
+
+        let mut drained = 0;
+        let mut buffer = [0u8; 8192];
+        while drained < filled {
+            let n = peer.read(&mut buffer[..(filled - drained).min(8192)]).unwrap();
+            assert!(n > 0);
+            assert!(buffer[..n].iter().all(|byte| *byte == 0xff));
+            drained += n;
+        }
+        tokio::time::timeout(Duration::from_secs(2), action).await.unwrap().unwrap();
+        let mut released = [0xff; 8];
+        peer.read_exact(&mut released).unwrap();
+        assert_eq!(released, [0; 8], "only the release may be retried");
+        assert_eq!(devices.open_count(), 0, "a retry must retain the original descriptor");
+        assert!(matches!(peer.read(&mut buffer), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_shot_release_never_reopens_a_replaced_device_path() {
+        let root = crate::devices::hotplug::tests::temp_root("replaced-release-device");
+        let path = root.join("hidg0");
+        let (mut devices, mut original) = cached_test_device(path.clone());
+        send_report(&path, &[0, 0, 4, 0, 0, 0, 0, 0], &mut devices).await.unwrap();
+        let mut pressed = [0; 8];
+        original.read_exact(&mut pressed).unwrap();
+        assert_eq!(pressed[2], 4);
+        drop(original);
+
+        // A different endpoint has appeared at the same path. A failed
+        // release on the old descriptor must not send anything to this one.
+        let replacement = fake_hidg(&path);
+        assert!(send_final_release(&path, &[0; 8], &mut devices).await.is_err());
+        assert!(drain(&replacement).is_empty());
+        assert_eq!(devices.open_count(), 0);
+        assert!(!devices.devices.contains_key(&path));
+        drop(replacement);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
