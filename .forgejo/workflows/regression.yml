@@ -23,17 +23,17 @@ jobs:
       image: rust:1.93.1-bookworm@sha256:7c4ae649a84014c467d79319bbf17ce2632ae8b8be123ac2fb2ea5be46823f31
     timeout-minutes: 90
     steps:
-      - name: Checkout
-        uses: https://data.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-
       - name: Install build and browser test dependencies
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
             pkg-config clang libclang-dev linux-libc-dev libv4l-dev \
-            python3 python3-venv cmake ffmpeg openssl
+            python3 python3-venv cmake ffmpeg openssl nodejs
+
+      - name: Checkout
+        uses: https://data.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
 
       - name: Verify vendored sources and installer fixtures
         run: |
@@ -98,15 +98,15 @@ jobs:
       image: ubuntu:24.04@sha256:24737cef17f4e22b1977df7d9a05e77c4e28b7da5b8911f8d8ccda136bf3573c
     timeout-minutes: 10
     steps:
+      - name: Prepare disposable policy fixture and Node runtime
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash coreutils passwd python3 sudo util-linux nodejs
+          printf 'WingmanKVM disposable policy fixture\n' > /wingmankvm-disposable-test
       - name: Checkout
         uses: https://data.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Prepare disposable policy fixture
-        run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash coreutils passwd python3 sudo util-linux
-          printf 'WingmanKVM disposable policy fixture\n' > /wingmankvm-disposable-test
       - name: Verify permission boundaries
         run: python3 scripts/verify_p2c_privileges.py --repo "$GITHUB_WORKSPACE" --disposable-root --report "$RUNNER_TEMP/privileges.json"
       - name: Save policy test summary on failure

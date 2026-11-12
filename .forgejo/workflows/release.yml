@@ -48,6 +48,11 @@ jobs:
       BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_gnu: --sysroot=/usr/aarch64-linux-gnu -I/usr/aarch64-linux-gnu/include
       BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf: --sysroot=/usr/arm-linux-gnueabihf -I/usr/arm-linux-gnueabihf/include
     steps:
+      - name: Prepare Node runtime for Actions
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends nodejs python3
+
       - name: Checkout exact source
         uses: https://data.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, Node 20
         with:
@@ -61,8 +66,6 @@ jobs:
           TAG: ${{ forgejo.ref_name }}
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends python3
           python3 scripts/check_release_version.py --self-test
           python3 scripts/verify_forgejo_release.py
           if [ "$EVENT" = push ] && [[ "$REF" == refs/tags/* ]]; then
