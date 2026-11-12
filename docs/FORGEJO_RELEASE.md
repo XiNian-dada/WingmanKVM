@@ -21,7 +21,7 @@ BUILD_INFO.json
 get.sh
 ```
 
-两个安装包包含 `wingmankvm`、`deploy/install.sh`、部署辅助文件和编解码器许可证。源码包由对应提交的 `git archive` 生成，包含固定版本的编解码器源码和补丁。`BUILD_INFO.json` 记录仓库、提交号、版本和工作流路径；这是普通构建记录，不是签名证明。GitHub 的 `gh attestation verify` 不适用于 Forgejo 发布包。
+两个安装包包含 `wingmankvm`、`deploy/install.sh`、部署辅助文件和编解码器许可证。CI 用 Forgejo archive API 下载完整提交，源码包复用同一份归档，包含固定版本的编解码器源码和补丁；不包含工作区状态和构建缓存。`BUILD_INFO.json` 记录仓库、提交号、版本和工作流路径；这是普通构建记录，不是签名证明。GitHub 的 `gh attestation verify` 不适用于 Forgejo 发布包。
 
 ## 运行方式
 

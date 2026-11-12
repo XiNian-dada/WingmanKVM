@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import subprocess
 import tarfile
 from pathlib import Path
@@ -16,7 +17,7 @@ TARGETS = ("aarch64-unknown-linux-gnu", "armv7-unknown-linux-gnueabihf")
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def package(root, output, server, repository, commit):
+def package(root, output, server, repository, commit, source_archive=None):
     version = read_cargo_version(root / "Cargo.toml")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version):
         raise ValueError("unsupported package version")
@@ -72,12 +73,15 @@ def package(root, output, server, repository, commit):
         with tarfile.open(output / f"wingmankvm-v{version}-{target}.tar.gz") as archive:
             if not archive.getmember("deploy/install.sh").isfile():
                 raise ValueError("installer must be a regular file")
-    # Git supplies tracked content only; no local state or build directories.
+    # Reuse the archive used to check out this exact commit in CI.
     source = output / f"wingmankvm-v{version}-source.tar.gz"
-    subprocess.run([
-        "git", "-C", str(root), "archive", "--format=tar.gz",
-        f"--prefix=wingmankvm-v{version}/", f"--output={source.resolve()}", commit,
-    ], check=True)
+    if source_archive is not None:
+        shutil.copyfile(source_archive, source)
+    else:
+        subprocess.run([
+            "git", "-C", str(root), "archive", "--format=tar.gz",
+            f"--prefix=wingmankvm-v{version}/", f"--output={source.resolve()}", commit,
+        ], check=True)
     (output / "get.sh").write_bytes((root / "scripts/get.sh").read_bytes())
     names = [f"wingmankvm-v{version}-{target}.tar.gz" for target in TARGETS]
     names += [source.name, "BUILD_INFO.json", "get.sh"]
@@ -95,5 +99,6 @@ if __name__ == "__main__":
     parser.add_argument("--server", required=True)
     parser.add_argument("--repository", required=True)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--source-archive", type=Path)
     args = parser.parse_args()
-    package(ROOT, args.output, args.server, args.repository, args.commit)
+    package(ROOT, args.output, args.server, args.repository, args.commit, args.source_archive)

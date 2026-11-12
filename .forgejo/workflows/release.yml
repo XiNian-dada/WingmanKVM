@@ -27,10 +27,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: '2'
-  # The Forgejo reverse proxy transfers Git packs slowly over HTTP/2.
-  GIT_CONFIG_COUNT: '1'
-  GIT_CONFIG_KEY_0: http.version
-  GIT_CONFIG_VALUE_0: HTTP/1.1
 
 jobs:
   build:
@@ -58,10 +54,18 @@ jobs:
           apt-get install -y --no-install-recommends nodejs python3
 
       - name: Checkout exact source
-        uses: https://data.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, Node 20
-        with:
-          persist-credentials: false
-          ref: ${{ forgejo.sha }}
+        env:
+          FORGEJO_TOKEN: ${{ forgejo.token }}
+          SERVER: ${{ forgejo.server_url }}
+          REPOSITORY: ${{ forgejo.repository }}
+          COMMIT: ${{ forgejo.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE"
+          printf 'header = "Authorization: token %s"\n' "$FORGEJO_TOKEN" | \
+            curl --fail --silent --show-error --max-time 180 --config - \
+            --output "$RUNNER_TEMP/source.tar.gz" "$SERVER/api/v1/repos/$REPOSITORY/archive/$COMMIT.tar.gz"
+          tar -xzf "$RUNNER_TEMP/source.tar.gz" --strip-components=1 -C "$GITHUB_WORKSPACE"
 
       - name: Check version and publishing contract
         env:
@@ -120,7 +124,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/package_release.py --output "$RUNNER_TEMP/release" \
-            --server "$SERVER" --repository "$REPOSITORY" --commit "$COMMIT"
+            --server "$SERVER" --repository "$REPOSITORY" --commit "$COMMIT" \
+            --source-archive "$RUNNER_TEMP/source.tar.gz"
           cd "$RUNNER_TEMP/release"
           sha256sum -c SHA256SUMS
 

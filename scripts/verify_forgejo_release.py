@@ -91,6 +91,11 @@ def main():
             assert any(name.endswith("vendor/x264-31e19f92.tar.gz") for name in archive.getnames())
         info = json.loads((output / "BUILD_INFO.json").read_text())
         assert info["commit"] == commit
+        supplied_source = Path(scratch) / "exact-source.tar.gz"
+        shutil.copy2(output / "wingmankvm-v9.8.7-rc.1-source.tar.gz", supplied_source)
+        archive_output = Path(scratch) / "archive-release"
+        package(root, archive_output, "https://forgejo.example", "owner/repo", commit, supplied_source)
+        assert (archive_output / "wingmankvm-v9.8.7-rc.1-source.tar.gz").read_bytes() == supplied_source.read_bytes()
         client = FakeClient()
         publish(client, output, "v9.8.7-rc.1", commit, "9.8.7-rc.1")
         assert not client.draft and client.prerelease
