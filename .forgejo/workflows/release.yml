@@ -1,0 +1,139 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+    branches: [main]
+    paths:
+      - .forgejo/workflows/release.yml
+      - scripts/package_release.py
+      - scripts/publish_forgejo_release.py
+      - scripts/verify_forgejo_release.py
+      - scripts/check_release_version.py
+  pull_request:
+    paths:
+      - .forgejo/workflows/release.yml
+      - scripts/*release*.py
+      - components/wingman-h264-native/**
+      - components/wingman-jpeg-native/**
+      - Cargo.toml
+      - Cargo.lock
+  workflow_dispatch:
+
+concurrency:
+  group: forgejo-release-${{ forgejo.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: '2'
+
+jobs:
+  build:
+    runs-on: mainland
+    # Both ARM targets are cross-compiled on amd64, using bookworm sysroots.
+    container:
+      image: rust:1.93.1-bookworm@sha256:7c4ae649a84014c467d79319bbf17ce2632ae8b8be123ac2fb2ea5be46823f31
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+      CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+      AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+      CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+      CC_armv7_unknown_linux_gnueabihf: arm-linux-gnueabihf-gcc
+      AR_armv7_unknown_linux_gnueabihf: arm-linux-gnueabihf-ar
+      BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_gnu: --sysroot=/usr/aarch64-linux-gnu -I/usr/aarch64-linux-gnu/include
+      BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf: --sysroot=/usr/arm-linux-gnueabihf -I/usr/arm-linux-gnueabihf/include
+    steps:
+      - name: Checkout exact source
+        uses: https://data.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, Node 20
+        with:
+          persist-credentials: false
+          ref: ${{ forgejo.sha }}
+
+      - name: Check version and publishing contract
+        env:
+          EVENT: ${{ forgejo.event_name }}
+          REF: ${{ forgejo.ref }}
+          TAG: ${{ forgejo.ref_name }}
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends python3
+          python3 scripts/check_release_version.py --self-test
+          python3 scripts/verify_forgejo_release.py
+          if [ "$EVENT" = push ] && [[ "$REF" == refs/tags/* ]]; then
+            python3 scripts/check_release_version.py "$TAG"
+          fi
+
+      - name: Install native and ARM cross build tools
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            clang libclang-dev pkg-config cmake make libv4l-dev \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev-arm64-cross binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross linux-libc-dev-armhf-cross binutils-arm-linux-gnueabihf
+          rustup target add aarch64-unknown-linux-gnu armv7-unknown-linux-gnueabihf
+
+      - name: Run native tests before cross compilation
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_xterm_vendor.py
+          python3 scripts/verify_dtls_vendor.py
+          python3 scripts/verify_webrtc_util_vendor.py
+          cargo test --locked
+          CARGO_TARGET_DIR="$PWD/target" cargo test --locked --manifest-path components/wingman-jpeg-native/Cargo.toml
+          CARGO_TARGET_DIR="$PWD/target" cargo test --locked --manifest-path components/wingman-jpeg/core-lab/Cargo.toml
+
+      - name: Build both targets and check architecture and glibc
+        run: |
+          set -euo pipefail
+          for target in aarch64-unknown-linux-gnu armv7-unknown-linux-gnueabihf; do
+            cargo build --locked --release --target "$target"
+            case "$target" in
+              aarch64-*) tools=aarch64-linux-gnu; machine=AArch64 ;;
+              armv7-*) tools=arm-linux-gnueabihf; machine=ARM ;;
+            esac
+            binary="target/$target/release/wingmankvm"
+            "$tools-readelf" -h "$binary" | grep -Eq "Machine: +$machine$"
+            max=$("$tools-objdump" -T "$binary" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
+            [ "$(printf '%s\n2.36\n' "$max" | sort -V | tail -1)" = 2.36 ]
+            echo "$target: highest required glibc $max"
+          done
+
+      - name: Package binaries, source and checksums
+        env:
+          SERVER: ${{ forgejo.server_url }}
+          REPOSITORY: ${{ forgejo.repository }}
+          COMMIT: ${{ forgejo.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/package_release.py --output "$RUNNER_TEMP/release" \
+            --server "$SERVER" --repository "$REPOSITORY" --commit "$COMMIT"
+          cd "$RUNNER_TEMP/release"
+          sha256sum -c SHA256SUMS
+
+      - name: Save build artifacts
+        # Forgejo supports the v3 artifact protocol; GitHub's v4+ protocol is different.
+        uses: https://data.forgejo.org/actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de # v3.2.2-node20
+        with:
+          name: wingmankvm-release
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish complete Forgejo Release for a version tag
+        if: forgejo.event_name == 'push' && startsWith(forgejo.ref, 'refs/tags/v')
+        env:
+          FORGEJO_TOKEN: ${{ forgejo.token }}
+          SERVER: ${{ forgejo.server_url }}
+          REPOSITORY: ${{ forgejo.repository }}
+          TAG: ${{ forgejo.ref_name }}
+          COMMIT: ${{ forgejo.sha }}
+        run: |
+          python3 scripts/publish_forgejo_release.py --directory "$RUNNER_TEMP/release" \
+            --server "$SERVER" --repository "$REPOSITORY" --tag "$TAG" --commit "$COMMIT"

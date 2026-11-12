@@ -60,6 +60,8 @@ WingmanKVM 是一个运行在 ARM 开发板上的网页 KVM。把被控机的 HD
 
 ## 快速开始
 
+项目现以 [Forgejo 私有仓库](https://akyuu.leeinx.com/XiNian-dada/WingmanKVM) 为主，发布规则、手动构建和私有附件安装见 [Forgejo 发布说明](docs/FORGEJO_RELEASE.md)。以下 GitHub 安装/在线升级入口尚未切换到私有 Forgejo。
+
 > 目前只有预发布版本 `v2.0.0-rc.1`，正式版发布前请在第 1 步的命令末尾加上 `--version v2.0.0-rc.1`。
 
 ![WingmanKVM 完整安装流程与初始化向导演示](docs/images/demo-setup-zh.webp)

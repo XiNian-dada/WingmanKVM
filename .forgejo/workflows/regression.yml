@@ -1,0 +1,119 @@
+name: regression
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: forgejo-regression-${{ forgejo.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: '2'
+  PLAYWRIGHT_VERSION: '1.58.0'
+  CARGO_AUDIT_VERSION: '0.22.2'
+
+jobs:
+  regression:
+    runs-on: mainland
+    container:
+      image: rust:1.93.1-bookworm@sha256:7c4ae649a84014c467d79319bbf17ce2632ae8b8be123ac2fb2ea5be46823f31
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: https://data.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install build and browser test dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev linux-libc-dev libv4l-dev \
+            python3 python3-venv cmake ffmpeg openssl
+
+      - name: Verify vendored sources and installer fixtures
+        run: |
+          set -eu
+          python3 scripts/verify_xterm_vendor.py
+          python3 scripts/verify_dtls_vendor.py
+          python3 scripts/verify_webrtc_util_vendor.py
+          python3 scripts/verify_get_script.py
+          python3 scripts/verify_mdns.py
+          python3 scripts/verify_doctor.py
+          python3 scripts/verify_forgejo_release.py
+
+      - name: Install Node.js 22
+        uses: https://data.forgejo.org/actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0, Node 20
+        with:
+          node-version: '22'
+
+      - name: Lint frontend
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx --no-install eslint --max-warnings 0
+
+      - name: Install pinned Playwright
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --disable-pip-version-check "playwright==$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium
+
+      - name: Test and build
+        run: |
+          set -eu
+          cargo test --locked
+          CARGO_TARGET_DIR="$PWD/target" cargo test --locked --manifest-path components/wingman-jpeg-native/Cargo.toml
+          CARGO_TARGET_DIR="$PWD/target" cargo test --locked --manifest-path components/wingman-jpeg/core-lab/Cargo.toml
+          cargo test --locked -p dtls
+          CARGO_TARGET_DIR="$PWD/target" cargo test --locked --manifest-path vendor/webrtc-util/Cargo.toml
+          cargo build --locked
+          cargo install cargo-audit --locked --version "$CARGO_AUDIT_VERSION"
+          cargo audit --deny warnings
+
+      - name: Run sequential HTTP and UI regression gates
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" scripts/verify_regressions.py \
+            --repo "$GITHUB_WORKSPACE" --binary "$GITHUB_WORKSPACE/target/debug/wingmankvm" \
+            --scratch-dir "$RUNNER_TEMP/wingmankvm-regressions" \
+            --report "$RUNNER_TEMP/wingmankvm-reports/regressions.json" \
+            --browser-channel chromium --require-gate p2c_cookie --require-gate p2c_upgrade
+
+      - name: Save sanitized failure summary
+        if: failure()
+        uses: https://data.forgejo.org/actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de
+        with:
+          name: wingmankvm-regression-failure
+          path: ${{ runner.temp }}/wingmankvm-reports/regressions.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  privilege:
+    # Run the existing verifier in its own disposable job container.
+    runs-on: mainland
+    container:
+      image: ubuntu:24.04@sha256:24737cef17f4e22b1977df7d9a05e77c4e28b7da5b8911f8d8ccda136bf3573c
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: https://data.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare disposable policy fixture
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash coreutils passwd python3 sudo util-linux
+          printf 'WingmanKVM disposable policy fixture\n' > /wingmankvm-disposable-test
+      - name: Verify permission boundaries
+        run: python3 scripts/verify_p2c_privileges.py --repo "$GITHUB_WORKSPACE" --disposable-root --report "$RUNNER_TEMP/privileges.json"
+      - name: Save policy test summary on failure
+        if: failure()
+        uses: https://data.forgejo.org/actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de
+        with:
+          name: wingmankvm-privilege-failure
+          path: ${{ runner.temp }}/privileges.json
+          if-no-files-found: warn
+          retention-days: 7

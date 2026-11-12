@@ -60,6 +60,8 @@ Browser                     <──  LAN  ────────────�
 
 ## Quick start
 
+The primary repository is now the [private Forgejo repository](https://akyuu.leeinx.com/XiNian-dada/WingmanKVM). See [Forgejo release instructions](docs/FORGEJO_RELEASE.md) for build triggers and authenticated manual downloads. The GitHub installation and online upgrade endpoints below have not switched to private Forgejo releases.
+
 > Only the `v2.0.0-rc.1` pre-release exists for now. Until the stable release, append `--version v2.0.0-rc.1` to the command in step 1.
 
 ![WingmanKVM complete installation and setup wizard demo](docs/images/demo-setup-en.webp)

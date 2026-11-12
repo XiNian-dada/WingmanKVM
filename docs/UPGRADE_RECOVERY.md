@@ -226,6 +226,8 @@ Managed files added for this feature:
 
 ## Verifying release provenance
 
+The following attestation instructions apply to GitHub releases only. Forgejo releases include checksums, corresponding source and an unsigned `BUILD_INFO.json`; see [Forgejo release instructions](FORGEJO_RELEASE.md).
+
 From the first release published after this change, the release workflow
 attaches a signed [GitHub artifact attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations)
 (SLSA build provenance, Sigstore-signed) to every `.tar.gz` archive and to
