@@ -27,6 +27,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: '2'
+  # The Forgejo reverse proxy transfers Git packs slowly over HTTP/2.
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: http.version
+  GIT_CONFIG_VALUE_0: HTTP/1.1
 
 jobs:
   build:
@@ -77,7 +81,7 @@ jobs:
           set -euo pipefail
           apt-get update
           apt-get install -y --no-install-recommends \
-            clang libclang-dev pkg-config cmake make libv4l-dev \
+            clang libclang-dev pkg-config cmake make libv4l-dev ffmpeg openssl \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev-arm64-cross binutils-aarch64-linux-gnu \
             gcc-arm-linux-gnueabihf libc6-dev-armhf-cross linux-libc-dev-armhf-cross binutils-arm-linux-gnueabihf
           rustup target add aarch64-unknown-linux-gnu armv7-unknown-linux-gnueabihf
