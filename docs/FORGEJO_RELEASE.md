@@ -2,6 +2,8 @@
 
 主仓库是 <https://akyuu.leeinx.com/XiNian-dada/WingmanKVM>，本地 `origin` 使用它的 SSH 地址；`github` 保留旧上游。Forgejo 读取 `.forgejo/workflows/`，GitHub 继续读取 `.github/workflows/`。
 
+源码下载可使用仓库 Actions 变量 `SOURCE_ARCHIVE_PROXY` 中的既有 SOCKS 代理地址；未设置时直连。它仅影响归档下载，不修改 Runner 主机网络，也不包含代理密码。
+
 ## 发布规则
 
 - `.forgejo/workflows/release.yml` 在推送 `v*` 标签时发布。标签必须严格等于 `v` 加 `Cargo.toml` 的 `[package].version`；版本不一致会停止构建。

@@ -36,11 +36,13 @@ jobs:
           SERVER: ${{ forgejo.server_url }}
           REPOSITORY: ${{ forgejo.repository }}
           COMMIT: ${{ forgejo.sha }}
+          ARCHIVE_PROXY: ${{ vars.SOURCE_ARCHIVE_PROXY }}
         run: |
           set -eu
           mkdir -p "$GITHUB_WORKSPACE"
           printf 'header = "Authorization: token %s"\n' "$FORGEJO_TOKEN" | \
-            curl --fail --silent --show-error --max-time 180 --config - \
+            curl --fail --silent --show-error --max-time 600 --config - \
+            --proxy "$ARCHIVE_PROXY" --noproxy '' \
             --output "$RUNNER_TEMP/source.tar.gz" "$SERVER/api/v1/repos/$REPOSITORY/archive/$COMMIT.tar.gz"
           tar -xzf "$RUNNER_TEMP/source.tar.gz" --strip-components=1 -C "$GITHUB_WORKSPACE"
 
@@ -118,11 +120,13 @@ jobs:
           SERVER: ${{ forgejo.server_url }}
           REPOSITORY: ${{ forgejo.repository }}
           COMMIT: ${{ forgejo.sha }}
+          ARCHIVE_PROXY: ${{ vars.SOURCE_ARCHIVE_PROXY }}
         run: |
           set -eu
           mkdir -p "$GITHUB_WORKSPACE"
           printf 'header = "Authorization: token %s"\n' "$FORGEJO_TOKEN" | \
-            curl --fail --silent --show-error --max-time 180 --config - \
+            curl --fail --silent --show-error --max-time 600 --config - \
+            --proxy "$ARCHIVE_PROXY" --noproxy '' \
             --output "$RUNNER_TEMP/source.tar.gz" "$SERVER/api/v1/repos/$REPOSITORY/archive/$COMMIT.tar.gz"
           tar -xzf "$RUNNER_TEMP/source.tar.gz" --strip-components=1 -C "$GITHUB_WORKSPACE"
       - name: Verify permission boundaries
