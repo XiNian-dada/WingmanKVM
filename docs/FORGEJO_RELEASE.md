@@ -9,6 +9,7 @@
 - `.forgejo/workflows/release.yml` 在推送 `v*` 标签时发布。标签必须严格等于 `v` 加 `Cargo.toml` 的 `[package].version`；版本不一致会停止构建。
 - `main` 上发布脚本/工作流的变更、相关 PR 和手动 `workflow_dispatch` 都只构建并保存 Actions 产物，不创建 Release。
 - 内地 `mainland` Runner 使用 amd64 Debian bookworm 构建容器，Rust 1.93.1，先执行原生测试，再顺序交叉编译 ARM64 和 ARMv7。校验 ELF 架构和最高 glibc 符号版本不超过 2.36。每次最多两个 Cargo 构建任务；不要求 ARM64 Runner。
+- 进程组测试通过 `tini -s` 回收孤儿子进程，避免容器的 `tail` PID 1 保留僵尸进程；测试仍检查整个进程组退出，不跳过用例。
 - 两个架构都成功后才打包并发布。`vX.Y.Z-rc.N` 等带后缀版本标记为预发布；`vX.Y.Z` 标记为正式版。
 - 使用 Forgejo 为作业提供的临时 Token，不需要额外 PAT Secret。先建 draft、上传并核验所有附件名称和大小，最后公开 draft。中断时保留 draft；已有正式 Release 或带附件的 draft 会拒绝覆盖，需先人工检查。工作流不会删除已有 Release 或附件。
 

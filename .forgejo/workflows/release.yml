@@ -87,7 +87,7 @@ jobs:
           set -euo pipefail
           apt-get update
           apt-get install -y --no-install-recommends \
-            clang libclang-dev pkg-config cmake make libv4l-dev ffmpeg openssl \
+            clang libclang-dev pkg-config cmake make libv4l-dev ffmpeg openssl tini \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev-arm64-cross binutils-aarch64-linux-gnu \
             gcc-arm-linux-gnueabihf libc6-dev-armhf-cross linux-libc-dev-armhf-cross binutils-arm-linux-gnueabihf
           rustup target add aarch64-unknown-linux-gnu armv7-unknown-linux-gnueabihf
@@ -98,9 +98,10 @@ jobs:
           python3 scripts/verify_xterm_vendor.py
           python3 scripts/verify_dtls_vendor.py
           python3 scripts/verify_webrtc_util_vendor.py
-          cargo test --locked
-          CARGO_TARGET_DIR="$PWD/target" cargo test --locked --manifest-path components/wingman-jpeg-native/Cargo.toml
-          CARGO_TARGET_DIR="$PWD/target" cargo test --locked --manifest-path components/wingman-jpeg/core-lab/Cargo.toml
+          # Reap orphan fixture processes, as systemd/init does on the target.
+          tini -s -- cargo test --locked
+          CARGO_TARGET_DIR="$PWD/target" tini -s -- cargo test --locked --manifest-path components/wingman-jpeg-native/Cargo.toml
+          CARGO_TARGET_DIR="$PWD/target" tini -s -- cargo test --locked --manifest-path components/wingman-jpeg/core-lab/Cargo.toml
 
       - name: Build both targets and check architecture and glibc
         run: |
